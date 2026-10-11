@@ -118,6 +118,18 @@ def suites(only=None):
     return out
 
 
+def available_tools():
+    """和 suites() **同一套判据**：有 tests/ 且有 src/core.py。
+
+    两处判据必须一致，否则会出现"名字算合法、但 suites() 里没有这个套件"，
+    最后还是拿到一个只有首页体检的假绿。
+    """
+    d = os.path.join(ROOT, "tools")
+    return [n for n in sorted(os.listdir(d))
+            if os.path.isdir(os.path.join(d, n, "tests"))
+            and os.path.isfile(os.path.join(d, n, "src", "core.py"))]
+
+
 def run_one(py, src_rel, tests_rel):
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
@@ -155,6 +167,13 @@ def main():
     argv = sys.argv[1:]
     only = next((a for a in argv
                  if not a.startswith("-") and not a.startswith("--py=")), None)
+    if only and only not in available_tools():
+        # 工具名写错时 suites() 只剩首页体检，于是输出"8 项全绿、门禁通过"，
+        # 而我们本来要守的是另外那 231 项 —— 这种"空选择算通过"是最危险的一类：
+        # 它不会报错，只会给一个没有内容的绿。宁可退出码 1 也不放行。
+        print("没匹配到工具：%r（可选：%s）—— 按未通过处理。"
+              % (only, " / ".join(available_tools())))
+        return 1
     pys = interpreters(argv)
 
     bad = 0
