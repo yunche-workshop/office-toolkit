@@ -64,7 +64,9 @@ office-toolkit/
 ├─ README.md              这个首页
 ├─ LICENSE                MIT
 ├─ tests/
-│  └─ test_homepage.py    首页体检：清单、版本号、下载链接、截图一一对得上仓库
+│  ├─ run_checks.py       一条命令跑完全部测试：python tests/run_checks.py
+│  ├─ test_homepage.py    首页体检：清单、版本号、下载链接、截图一一对得上仓库
+│  └─ _mut_homepage.py    故意把首页改坏四处，验证上面的体检真抓得到（4/4 抓到）
 ├─ docs/
 │  ├─ REPO-PLAN.md        仓库规划、发布流程、注意事项
 │  └─ covers/             公众号文章封面图
@@ -83,6 +85,18 @@ office-toolkit/
 每个工具自成一个目录，互不依赖，单独下载也能跑。目录内部结构都一样：
 `README.md`（工具说明）+ `CHANGELOG.md`（改动记录）+ `src/`（纯标准库源码）+
 `tests/`（单测和自检）+ `assets/`（图标和界面截图）+ `build.py`（打包脚本）。
+
+不信我们打包的那个 exe？自己复现一遍：装 Python 3.8+，`pip install pyinstaller`，
+进工具目录跑 `python build.py`，产物在你眼前生成。说清楚边界 ——
+**PyInstaller 是构建期工具，只有它一个**；工具**运行时**是零第三方依赖，
+`src/` 里 import 的全是 Python 自带的标准库，装完的 exe 也不再需要 Python 或任何联网。
+跑测试是一条命令：`python tests/run_checks.py`（239 项，跑完不弹窗）。
+加 `--both` 会让机器上装过的每个 Python 各跑一遍 —— 这套矩阵我们在 3.8.10 和
+3.12 上都验过。有一个坑提前说：Windows 上有些精简安装的 Python **没有 tkinter**，
+`import tkinter` 直接失败，那两套依赖它的测试会在导入阶段就挂掉；
+这种情况门禁不会报"绿"，会单独列出"哪几个文件没跑成"并用退出码 2 提醒你别当通过。
+界面冒烟那些要真开窗口、要抢前台的自检**故意没放进这条命令** —— 门禁必须是谁都能跑、
+跑完不弹窗的。
 
 ---
 
