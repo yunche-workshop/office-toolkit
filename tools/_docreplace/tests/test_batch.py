@@ -129,13 +129,20 @@ class BatchCase(unittest.TestCase):
         with open(os.path.join(self.src_root, "说明.txt"), encoding="utf-8") as f:
             self.assertEqual(f.read(), TERM)
 
+    def test_报告默认只在内存_要落盘得明说(self):
+        """往用户刚选的目录里凭空多一个 .md 是脏的；界面直接渲染 s["report"]，不需要文件。"""
+        s = batch.run(self.src_root, self.out_root, self.rules)
+        self.assertTrue(s["report"])
+        self.assertIsNone(s["report_path"])
+        self.assertEqual([n for n in os.listdir(self.out_root) if n.endswith(".md")], [])
+
     def test_报告里不含文档正文(self):
         """报告是要拿去截图发群的，它不该变成第二份泄密源。
 
         规则表那一栏是用户自己输入的查找/替换串，不算正文；所以查一个只存在于
         文档正文里、规则里没有的哨兵串。
         """
-        s = batch.run(self.src_root, self.out_root, self.rules)
+        s = batch.run(self.src_root, self.out_root, self.rules, write_report=True)
         self.assertNotIn(SENTINEL, s["report"])
         self.assertNotIn("抬头", s["report"])
         with open(s["report_path"], encoding="utf-8") as f:
@@ -188,7 +195,8 @@ class TestUndo(unittest.TestCase):
         os.makedirs(os.path.join(self.src_root, "子目录"))
         doc_with(os.path.join(self.src_root, "甲.docx"), SENTINEL)
         doc_with(os.path.join(self.src_root, "子目录", "乙.docx"), SENTINEL)
-        self.s = batch.run(self.src_root, self.out_root, [core.Rule(TERM, NEW)])
+        self.s = batch.run(self.src_root, self.out_root, [core.Rule(TERM, NEW)],
+                           write_report=True)
         self.manifest = self.s["manifest_path"]
 
     def tearDown(self):

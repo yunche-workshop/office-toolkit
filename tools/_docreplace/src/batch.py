@@ -74,11 +74,15 @@ def check_roots(root, out_root):
     return ""
 
 
-def run(root, out_root, rules, dry_run=False, progress=None):
+def run(root, out_root, rules, dry_run=False, progress=None, write_report=False):
     """扫 `root`，按 `rules` 替换，产物镜像到 `out_root`（保持相对路径）。
 
-    返回一个 summary dict：`report` 是给人看的 markdown，`items` 是给机器看的逐文件记录。
-    `dry_run=True` 时**任何文件都不写**（连 manifest 和报告都不落盘），只出报告文本。
+    返回一个 summary dict：`report` 是给人看的 markdown（**永远在内存里，界面直接渲染**），
+    `items` 是给机器看的逐文件记录。`dry_run=True` 时**任何文件都不写**。
+
+    `write_report` 默认关：命令行只需要 stdout 那几行摘要，往用户刚选的目录里
+    凭空扔一个 .md 是脏的。manifest 反过来 —— 真跑就**一定**写，它是"可撤销"这条
+    承诺的凭据，不能由调用方随手关掉。两者都是路径+计数，不含正文。
     """
     err = check_roots(root, out_root)
     if err:
@@ -147,14 +151,15 @@ def run(root, out_root, rules, dry_run=False, progress=None):
         "unsupported": unsupported, "ignored": ignored,
         "conflicts": conflicts, "field_skipped": field_skipped, "del_kept": del_kept,
         "manifest_path": None if dry_run or not items else manifest_path,
-        "report_path": None if dry_run else report_path,
+        "report_path": None if (dry_run or not write_report) else report_path,
     }
     summary["report"] = render(summary)
-    if not dry_run:
+    if not dry_run and (write_report or items):
+        # manifest 是真跑的凭据（有产物就必须有它），报告是可选的。
         os.makedirs(out_root, exist_ok=True)
-        with open(report_path, "w", encoding="utf-8") as f:
-            f.write(summary["report"])
-        summary["report_path"] = report_path
+        if write_report:
+            with open(report_path, "w", encoding="utf-8") as f:
+                f.write(summary["report"])
         if items:
             with open(manifest_path, "w", encoding="utf-8") as f:
                 json.dump({"created": ts, "root": summary["root"],
@@ -219,7 +224,11 @@ def render(s):
             L.append("- %s —— %s" % (x["file"], x["reason"]))
     if not s["dry_run"]:
         L.append("")
-        L.append("原件一个都没动；要反悔就删掉输出目录，或用 manifest 撤销：`_docreplace undo <manifest>`。")
+        if s["manifest_path"]:
+            L.append("原件一个都没动；要反悔就删掉输出目录，或撤销这一次："
+                     "`python src/main.py --undo \"%s\"`。" % s["manifest_path"])
+        else:
+            L.append("原件一个都没动，这一份也没有任何东西被改动，所以没有 manifest 可撤销。")
     return "\n".join(L) + "\n"
 
 
