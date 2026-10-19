@@ -6,6 +6,7 @@
 
 跑法：`python -X utf8 tests/run_checks.py _docreplace`
 """
+import builtins
 import contextlib
 import io
 import os
@@ -168,6 +169,97 @@ class TestUndo(CliCase):
 
     def test_undo_少给参数就退1(self):
         self.assertEqual(run_cli(["--undo"])[0], 1)
+
+
+class TestRulesAutoFind(CliCase):
+    """打包成 exe 之后他不会打命令：规则放 exe 旁边、两个文件夹拖上去就得能跑。"""
+
+    def test_没给_rules_时找当前目录的rules_txt并说出出处(self):
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.tmp)
+            with open(os.path.join(self.tmp, "rules.txt"), "w", encoding="utf-8") as f:
+                f.write("%s\t%s\n" % (TB.TERM, TB.NEW))
+            code, text = run_cli([self.src, self.dst])
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(code, 0, text)
+        self.assertIn("没给 --rules", text)
+        self.assertIn("rules.txt", text)
+        self.assertIn("改了 2 份", text)
+
+    def test_规则一条都没有也没有文件_退1不静默开工(self):
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.tmp)          # 这里没有 rules.txt
+            code, text = run_cli([self.src, self.dst])
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(code, 1)
+        self.assertIn("一条规则都没有", text)
+        self.assertFalse(os.path.exists(self.dst))
+
+    def test_找规则文件的顺序(self):
+        a = os.path.join(self.tmp, "a")
+        b = os.path.join(self.tmp, "b")
+        os.makedirs(a)
+        os.makedirs(b)
+        with open(os.path.join(b, "docreplace_rules.txt"), "w", encoding="utf-8") as f:
+            f.write("甲=>乙\n")
+        self.assertEqual(main.default_rules_file(bases=[a, b]),
+                         os.path.join(b, "docreplace_rules.txt"))
+        self.assertIsNone(main.default_rules_file(bases=[a]))
+
+    def test_只在打包后等回车_脚本调用不卡住(self):
+        holder = []
+        real_input = builtins.input
+        real_frozen = getattr(sys, "frozen", None)
+        builtins.input = lambda prompt="": holder.append(prompt)
+        try:
+            main._hold_if_desktop([])                       # 源码运行：不等
+            self.assertEqual(holder, [])
+            sys.frozen = True
+            main._hold_if_desktop(["--quiet"])              # 计划任务：不等
+            self.assertEqual(holder, [])
+            main._hold_if_desktop([])                       # 双击：等
+            self.assertEqual(len(holder), 1)
+        finally:
+            builtins.input = real_input
+            if real_frozen is None:
+                del sys.frozen
+            else:
+                sys.frozen = real_frozen
+
+
+class TestConsoleEncoding(CliCase):
+    """黑窗口默认是 GBK，不是 UTF-8 —— 打包成 exe 之后，这是唯一会被看到的输出通路。
+
+    实测抓到过：'⚠️' 在 GBK 的 stderr 上被 backslashreplace 写成**字面量**
+    `\u26a0\ufe0f`，人在控制台里看到的就是这串反斜杠。截图取证过才写的这条。
+    """
+
+    def test_gbk_流上打不出的符号不会变成反斜杠串(self):
+        buf = io.BytesIO()
+        stream = io.TextIOWrapper(buf, encoding="gbk", errors="strict")
+        real = sys.stderr
+        sys.stderr = stream
+        try:
+            main._say("⚠️ 规则冲突 3 处，那些地方一个字都没改", err=True)
+            stream.flush()
+        finally:
+            sys.stderr = real
+        got = buf.getvalue().decode("gbk")
+        self.assertIn("规则冲突 3 处", got)     # 中文照常过：GBK 本来就装得下中文
+        self.assertNotIn("\\u", got)            # 绝不能退化成转义字面量
+        self.assertIn("?", got)                 # 画不出来的那个符号变成 ?
+
+    def test_屏幕上的警示用注意_不用emoji(self):
+        code, text = run_cli([self.src, self.dst, "--rule", self.rule,
+                              "--rule", "银行=>行方"])
+        self.assertEqual(code, 2)
+        self.assertIn("注意：", text)
+        self.assertNotIn("\ufe0f", text)
+        self.assertNotIn("⚠", text)
 
 
 if __name__ == "__main__":

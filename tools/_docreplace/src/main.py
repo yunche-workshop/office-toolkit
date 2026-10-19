@@ -26,20 +26,58 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import core    # noqa: E402
 import batch   # noqa: E402
 
-__version__ = "0.1.0"
+__version__ = core.VERSION
 
 USAGE = __doc__
 
 
+def _home_dir():
+    """打包成 exe 之后 = exe 所在目录；源码运行 = src 目录。
+
+    为什么要有这个：他的用法是"把 exe 和 rules.txt 扔在桌面上"。
+    `sys.argv[0]` 在 onefile 下会指向临时解包目录，`os.getcwd()` 在双击时是 System32，
+    两个都不能用来找那个规则文件 —— 这是 water-reminder 那轮踩过的同一类坑。
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def default_rules_file(bases=None):
+    """没给 --rules 时，按顺序找 exe 旁边 / 当前目录下的 rules.txt。
+
+    找到就**打印出处**再用 —— 静默用了一份"也许是它"的规则表，正是这一版要消灭的东西。
+    """
+    for base in (bases or (_home_dir(), os.getcwd())):
+        for name in ("rules.txt", "docreplace_rules.txt"):
+            p = os.path.join(base, name)
+            if os.path.isfile(p):
+                return p
+    return None
+
+
 def _say(text, err=False):
-    """往控制台写一行。--windowed 打的 exe 里 sys.stdout 是 None，这时安静丢掉。"""
+    """往控制台写一行。打包后的 exe 里 sys.stdout 可能是 None，这时安静丢掉。
+
+    ⚠️ 中文 Windows 的控制台默认是 GBK，不是 UTF-8。写不进去的字符（比如 "⚠️"）
+    在 stdout 上会变成方块、在 stderr 上会被 backslashreplace 转成
+    字面量 `\u26a0\ufe0f` —— 后一种实测抓到过，人在黑窗口里看到的就是这串反斜杠。
+    所以兜底要按**这条流自己的编码**做 replace（中文照样过，只把画不出来的符号变成 ?），
+    而不是硬编码 utf-8（那样转一圈回来还是同一个字符，第二次写照样炸）。
+    """
     stream = sys.stderr if err else sys.stdout
     if stream is None:
         return
     try:
         stream.write(text + "\n")
-    except (UnicodeEncodeError, ValueError):
-        stream.write(text.encode("utf-8", "replace").decode("utf-8", "replace") + "\n")
+    except UnicodeEncodeError:
+        enc = getattr(stream, "encoding", None) or "utf-8"
+        try:
+            stream.write(text.encode(enc, "replace").decode(enc, "replace") + "\n")
+        except Exception:
+            pass
+    except ValueError:
+        pass       # 流已关闭（管道被下游掐断），不是逻辑错
     try:
         stream.flush()
     except Exception:
@@ -96,7 +134,9 @@ def cli(argv):
     dry = "--dry-run" in argv
     quiet = "--quiet" in argv
     save_report = "--save-report" in argv
-    for flag in ("--dry-run", "--quiet", "--save-report"):
+    # --no-pause 只被 main() 里的 _hold_if_desktop 看，这里要把它从位置参数里摘掉，
+    # 否则"脚本里加个 --no-pause"会变成"第三个目录"而报参数错。
+    for flag in ("--dry-run", "--quiet", "--save-report", "--no-pause"):
         argv = [a for a in argv if a != flag]
 
     if not argv:
@@ -114,6 +154,7 @@ def cli(argv):
 
     if len(argv) < 2:
         _say("用法：docreplace <源目录> <输出目录> --rules 规则.txt [--dry-run]\n"
+             "（把两个文件夹拖到 exe 上、或 exe 旁边放一份 rules.txt 也行）\n"
              "（--undo / --version / --help 是另外的路）", err=True)
         return 1
 
@@ -136,11 +177,22 @@ def cli(argv):
     if len(rest) != 2:
         _say("只给两个目录：源目录 和 输出目录。多出来的是 %s" % " ".join(rest), err=True)
         return 1
+    if not rules_file and not rule_args:
+        auto = default_rules_file()
+        if auto:
+            # 说了才用：告诉他规则是从哪张表来的，别让他以为"刚才用的就是我今天改的那份"。
+            _say("没给 --rules，用旁边这份：%s" % auto)
+            rules_file.append(auto)
     try:
         rules = parse_rules(rules_file, rule_args)
     except (OSError, ValueError) as e:
         _say("规则读不了：%s" % e, err=True)
         return 1
+    if not quiet:
+        _say("规则 %d 条：%s" % (len(rules),
+                                 "、".join((r.find or "（空）") + "→" + (r.replace or "（删）")
+                                           for r in rules[:6])
+                                 + ("…" if len(rules) > 6 else "")))
 
     summary = batch.run(rest[0], rest[1], rules, dry_run=dry, progress=_tick(quiet),
                         write_report=save_report)
@@ -164,7 +216,9 @@ def _echo(s):
          % (sum(x["hits"] for x in s["replaced"]), s["conflicts"],
             s["field_skipped"], s["del_kept"]))
     for w in s["warnings"]:
-        _say("⚠️ %s" % w, err=True)
+        # 这里不能用 "⚠️"：GBK 控制台上它要么变方块、要么被转成字面量 \u26a0\ufe0f。
+        # 报告（UTF-8 文件）里照旧用 ⚠️，屏幕上看的是这一行 —— 两边各按各的编码选符号。
+        _say("注意：%s" % w, err=True)
     if s["dry_run"]:
         _say("这是空跑预览：一个文件都没写。")
         return
@@ -175,11 +229,30 @@ def _echo(s):
 
 
 def main():
+    argv = sys.argv[1:]
     try:
-        return cli(sys.argv[1:])
+        return cli(argv)
     except (OSError, ValueError) as e:
         _say("出错了：%s" % e, err=True)
         return 1
+    finally:
+        _hold_if_desktop(argv)
+
+
+def _hold_if_desktop(argv):
+    """双击/拖放打开的黑窗口，跑完不能立刻消失 —— 摘要就那一行，闪了他什么都看不见。
+
+    只在打包后的 exe 里等回车；`--quiet` 或 `--no-pause` 视为"我在脚本/计划任务里调你"，
+    立刻退出。这个判断故意保守：宁可让他在 cmd 里多敲一次回车，也不能让双击的人看不到结果。
+    """
+    if not getattr(sys, "frozen", False):
+        return
+    if any(a in ("--quiet", "--no-pause") for a in argv):
+        return
+    try:
+        input("\n按回车关闭窗口")
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

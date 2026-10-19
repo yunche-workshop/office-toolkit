@@ -28,6 +28,11 @@ import zipfile
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
+# 版本号只有一个来源：它同时进 exe 的文件属性（build.py 读它）、--version、
+# 以后的界面署名。写两处就会漂成"属性里 0.1、界面上 v0.2"，那是报障时的灾难。
+VERSION = "0.1.0"
+APP_NAME = "DocReplace"
+
 # 部件名 → 是否承载正文类文本
 BODY_PART = re.compile(r"^word/(document|header\d*|footer\d*|footnotes|endnotes|"
                        r"comments|commentsExtended|people)(-\d+)?\.xml$")
