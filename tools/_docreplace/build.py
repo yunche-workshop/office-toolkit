@@ -12,7 +12,8 @@
 **为什么是 `--console` 而不是 img2pdf 的 `--windowed`**：这一版命令行输出和退出码是正经用法
 （计划任务要读"改了 37 份、有 2 处冲突"，脚本要靠 rc=2 判断"有人得看一眼"），
 `--windowed` 会把 stdout 变成 None、把这些全丢掉。代价只是双击时起界面那条路后面跟一块黑窗口，
-而那块由 `ui.run()` 里的 `win32ext.hide_console()` 自己藏了。
+而那块由 `main.gui()` 进界面的第一条语句调 `win32ext.hide_console()` 藏掉
+（**不是** `--windowed`，也**不是**在 `ui.run()` 里补一刀 —— 理由都写在 `win32ext.hide_console`）。
 
 三条从另外三个工具继承来的规矩：
   1. **不开 UPX** —— 压过的 exe 杀软误报率明显高，宁可大两兆。内网机器上被拦一次，

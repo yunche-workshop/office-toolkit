@@ -106,40 +106,90 @@ def find_window(title_sub):
     return hits[0] if hits else None
 
 
+def visible_consoles():
+    """屏幕上可见的"控制台窗"，按句柄索引。
+
+    这是 10-19 傍晚补的一条：**双击 exe 多出一块黑窗口**穆总看得见，
+    而当时的 40 项里没有任何一项看得见这件事 —— 只测了"界面窗在不在"。
+    两种宿主都认：老 conhost 是 `ConsoleWindowClass`，Win11 默认终端是
+    `CASCADIA_HOSTING_WINDOW_CLASS`。返回句柄集合，调用方比"启动前后差了多少"，
+    这样自检自己所在的那个终端不会被算成新增。
+    """
+    user32 = ctypes.windll.user32
+    import ctypes.wintypes as wt
+    out = {}
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
+    def cb(hwnd, _lparam):
+        if user32.IsWindowVisible(hwnd):
+            buf = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, buf, 256)
+            if buf.value in ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS"):
+                out[int(hwnd)] = buf.value
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return out
+
+
+def pid_alive(pid):
+    """进程还在不在（用窗口所属 PID 反查，ShellExecute 起的东西拿不到 Popen 句柄）。"""
+    k = ctypes.windll.kernel32
+    h = k.OpenProcess(0x1000, False, int(pid))       # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        if not k.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code)):
+            return False
+        return code.value == 259                      # STILL_ACTIVE
+    finally:
+        k.CloseHandle(ctypes.c_void_p(h))
+
+
 def gui_launch_check():
     """无参数起界面：这一条**只有真产物能回答**。
 
     单测绿、命令行绿都不等于 tkinter 被打进去了 —— `build.py` 的 EXCLUDES 里原本就排着
     tkinter（那还是命令行版的写法），排着照样能过全部 36 项命令行检查，
     坏在双击那一刻：ImportError 从（已藏掉的）控制台里冒一下就没影了。
+
+    ⚠️ 起法用的是 `os.startfile`（ShellExecute），**不是 Popen**：只有这条路和真双击
+    同构 —— 父进程是 explorer，新控制台从头到尾只属于这个 exe。拿 Popen 起的话
+    自检自己那个 python 会跟着挂到同一块控制台上（10-19 实测：`GetConsoleProcessList`
+    报两个 PID，一个是子进程一个是父进程），那时"控制台是共用的、不该藏"判得对，
+    但测的就不是双击了。收尾按镜像名 taskkill。
     """
-    subprocess.call(["taskkill", "/IM", core.APP_NAME + ".exe", "/F"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def kill_all():
+        subprocess.call(["taskkill", "/IM", core.APP_NAME + ".exe", "/F"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    kill_all()
     time.sleep(0.3)
-    p = subprocess.Popen([EXE], cwd=BASE, stdin=subprocess.DEVNULL)
+    before = visible_consoles()
     got = None
     try:
+        os.startfile(EXE)
         for _ in range(60):                     # onefile 解压 + Tk 建窗，给到 12 秒
             got = find_window(core.TOOL_CN)
-            if got or p.poll() is not None:
+            if got:
                 break
             time.sleep(0.2)
         check("无参数双击能起窗口（标题含「%s」）" % core.TOOL_CN, bool(got),
               got[1] if got else "没等到窗口")
-        check("进程还活着（不是建窗时当场炸）", p.poll() is None,
-              "rc=%s" % p.poll())
+        check("进程还活着（不是建窗时当场炸）", bool(got) and pid_alive(got[2]),
+              "pid=%s" % (got[2] if got else "-"))
+        # 界面起来了，那块配套的控制台窗必须已经不在：还看得见就是穆总报的那个黑框
+        new = {h: c for h, c in visible_consoles().items() if h not in before}
+        check("起界面时没有留下可见的黑窗口（控制台该被自己藏掉）", not new,
+              "%d 个：%s" % (len(new), sorted(new.values())))
         if got:
             check("窗口标题就是工具名本身", got[1].strip() == core.TOOL_CN, got[1])
             user32 = ctypes.windll.user32
             user32.PostMessageW(got[0], 0x0010, 0, 0)   # WM_CLOSE：让程序自己收尾
             time.sleep(0.6)
     finally:
-        subprocess.call(["taskkill", "/T", "/PID", str(p.pid), "/F"],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
-            p.wait(timeout=10)
-        except Exception:
-            pass
+        kill_all()
     # 收干净：自检脚本不该在穆总屏幕上留窗口（这条本身就是规矩）
     check("收尾后没有残留窗口", find_window(core.TOOL_CN) is None)
 

@@ -275,6 +275,10 @@ def gui():
     import win32ext
     import ui
 
+    # 藏控制台要赶在造窗口之前。挂在界面里（原来是 `after(120)`）等于先让 Tk 把窗
+    # 建完再关那块黑 —— 双击的人实实在在看得见它跳出来又消失。放在 tkinter
+    # import 之后是因为：万一这台机器没 Tk，那句"用命令行版"得有个看得见的地方说。
+    win32ext.hide_console()
     win32ext.enable_dpi_awareness()      # 必须在造窗口之前，否则 200% 屏上字是糊的
     root = tk.Tk()
     root.withdraw()                      # 先藏起来：摆位置和贴图标都做完再露，省一跳白屏

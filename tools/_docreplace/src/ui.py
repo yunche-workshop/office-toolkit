@@ -18,7 +18,6 @@ readonly Combobox 必须用 map 单独配那条就是被截图抓到的）。同
 
 import os
 import queue
-import sys
 import threading
 import tkinter as tk
 import webbrowser
@@ -904,20 +903,16 @@ class AboutDialog(tk.Toplevel):
 def run(root):
     """由 main.py 调用：装界面 + 做窗口美化。
 
-    黑窗口**只在打包后的 exe 里**才藏：产物是 `--console` 打的（命令行输出和退出码是正经用法），
-    双击图标的人不该对着一整块黑色。带参数走 CLI 时根本不会叫到这个函数。
-
-    ⚠️ 那个 `sys.frozen` 判断不是小事：从终端里跑 `python src/main.py` 时
-    `GetConsoleWindow()` 返回的是**用户自己那个终端窗口**（Python 和 shell 共用一块控制台），
-    无条件 SW_HIDE 就等于替人家把终端关了 —— 界面冒烟和截图脚本都从终端跑，
-    一跑就把跑它的那个窗口藏了，症状是"程序还在、屏幕没了"。
+    ⚠️ 藏黑窗口这件事**不在这里做**，在 `main.gui()` 进界面第一条语句就做。
+    原先挂在下面的 `after(120)` 里，等于"先让 Tk 把窗建完、再顺手把控制台关掉"，
+    中间那 120 毫秒加上 Tk 冷启动的时间，双击的人实实在在看得见一块黑 ——
+    而且那时候的归属判据和要藏的那块窗**两样都是错的**（见
+    `win32ext.console_is_ours` 和 `win32ext.console_window`），压根就没藏上。
     """
     app = App(root)
 
     def decorate():
         try:
-            if getattr(sys, "frozen", False):
-                win32ext.hide_console()
             hwnd = win32ext.get_hwnd(root)
             win32ext.set_round_corner(hwnd)
             win32ext.set_window_shadow(hwnd)
