@@ -32,6 +32,10 @@ W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 # 以后的界面署名。写两处就会漂成"属性里 0.1、界面上 v0.2"，那是报障时的灾难。
 VERSION = "0.1.0"
 APP_NAME = "DocReplace"
+# 界面上的中文工具名与"关于"里那句简介（和另外三个工具同一套字段名，
+# brand.about_rows / ui 标题 / --version 三处都从这里取，写两处就会漂）
+TOOL_CN = "Word 批量替换"
+SUMMARY = "按规则表批量改一整个文件夹里的 .docx 文字，原件不动、可撤销"
 
 # 部件名 → 是否承载正文类文本
 BODY_PART = re.compile(r"^word/(document|header\d*|footer\d*|footnotes|endnotes|"
@@ -57,20 +61,39 @@ class Rule(object):
 
     @staticmethod
     def parse_lines(text):
-        """规则文件：每行「查找内容<TAB>替换为」；替换为空 = 删除。"""
-        out = []
-        for ln in text.splitlines():
-            if not ln.strip() or ln.lstrip().startswith("#"):
-                continue
-            if "\t" in ln:
-                a, b = ln.split("\t", 1)
-            else:
-                a, _, b = ln.partition("=>")
-            out.append(Rule(a.rstrip("\r"), b.rstrip("\r")))
-        return out
+        """规则文件：每行「查找内容<TAB>替换为」或「查找=>替换」；替换为空 = 删除。
+
+        ⚠️ 只要"看得懂的行"，读不懂的行直接丢 —— 需要知道丢了哪些的调用方
+        （界面导入规则表、命令行）请走 `parse_rule_text()`，它把坏行一起返回。
+        """
+        return parse_rule_text(text)[0]
 
 
 # ---------- 规则表体检 ----------
+
+def parse_rule_text(text):
+    """规则文件文本 → `(规则, 读不懂的行)`。
+
+    为什么单独把坏行捞出来：旧写法把"这一行既没有 TAB 也没有 `=>`"当成
+    「查找=整行、替换=空」，也就是**把用户正文里所有这个词删干净**。
+    一行漏写 `=>` 的代价从"这条没生效"变成"静默删字"，而删掉的还在报告里显示成正常命中 ——
+    这比静默不改更糟，正是这一版要消灭的那类失败。所以现在：**宁可不动、也要问一句**。
+    注释行（`#` 开头）和空行照旧跳过，那是给人写规则表留的。
+    """
+    rules, bad = [], []
+    for ln in text.splitlines():
+        line = ln.rstrip("\r")
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if "\t" in line:
+            a, b = line.split("\t", 1)
+        elif "=>" in line:
+            a, _sep, b = line.partition("=>")
+        else:
+            bad.append(line)
+            continue
+        rules.append(Rule(a, b))
+    return rules, bad
 
 def analyze_rules(rules):
     """把"顺序会影响结果"的规则组合在动手前点名，不让用户拿产物去猜。

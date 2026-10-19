@@ -129,6 +129,20 @@ class TestRulesFile(CliCase):
         self.assertEqual(code, 0, text)
         self.assertIn("改了 2 份", text)
 
+    def test_规则文件里漏写分隔符_整份不干活(self):
+        """坏行不能让整批文档去赌用户漏没漏一个 `=>`。
+
+        这一条真正的杀伤力在脱敏场景：`机密词` 少写分隔符按老语义等于
+        "把这个词从正文里全抹掉"，而用户以为没改成功 —— 静默做错事比报错难查十倍。
+        所以 CLI 必须退 1、把坏行念出来，且**一个字节都不写**。
+        """
+        p = self.write("rules.txt", "%s=>%s\n这行漏写分隔符了\n" % (TB.TERM, TB.NEW))
+        code, text = run_cli([self.src, self.dst, "--rules", p])
+        self.assertEqual(code, 1, text)
+        self.assertIn("规则读不了", text)
+        self.assertIn("这行漏写分隔符了", text)      # 坏行要点名，不能只说"格式错"
+        self.assertFalse(os.path.exists(self.dst))
+
     def test_规则文件和命令行可以叠(self):
         p = self.write("rules.txt", "机密哨兵串=>已脱敏\n")
         code, text = run_cli([self.src, self.dst, "--rules", p, "--rule", self.rule])

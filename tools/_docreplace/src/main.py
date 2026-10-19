@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
-"""main.py —— Word 批量替换的入口（命令行）。
+"""main.py —— Word 批量替换的入口（界面 + 命令行，两条路共用同一个内核）。
 
 形状 A：只做 `.docx`，`.doc/.wps` 在报告里明确列成"这版不支持"。
 
+**一个参数都不给 = 起界面**（双击 exe 的人要的是窗口，不是一块黑底白字）。
+带参数就走命令行，和界面走的是同一份 `batch.run`：
+
+    DocReplace.exe                                   # 界面
     python src/main.py 我的文档 改好的文档 --rules 规则.txt          # 真做
     python src/main.py 我的文档 改好的文档 --rule "某某银行=>某银行股份"
     python src/main.py 我的文档 改好的文档 --rules 规则.txt --dry-run   # 只预览，一个字都不写
@@ -97,7 +101,14 @@ def parse_rules(rules_files, rule_args):
         # utf-8-sig：记事本另存的 UTF-8 常带 BOM。按 utf-8 读，第一行会变成
         # "\ufeff某某银行"，规则**永远匹配不上且不报错** —— 正是这一版要消灭的那类静默失败。
         with open(path, encoding="utf-8-sig") as f:
-            out.extend(core.Rule.parse_lines(f.read()))
+            rules, bad = core.parse_rule_text(f.read())
+        if bad:
+            # 不当成"替换为空"往下跑：那等于拿用户正文去赌他漏没漏一个 =>。
+            raise ValueError("%s 里有 %d 行既没有 TAB 也没有 =>，不敢猜：%s"
+                             % (path, len(bad),
+                                "、".join("「%s」" % x for x in bad[:3])
+                                + ("…" if len(bad) > 3 else "")))
+        out.extend(rules)
     for item in rule_args:
         if "\t" in item:
             a, b = item.split("\t", 1)
@@ -228,8 +239,91 @@ def _echo(s):
         _say("报告：%s" % s["report_path"])
 
 
+def center(root, w, h):
+    """把窗口摆在当前屏幕工作区正中（双屏时按主屏坐标算会摆到隔壁屏去）。
+
+    和 img2pdf 同一套：先查工作区再 clamp 一次，宁可偏一点也不能跑出可视区 ——
+    窗口找不回来比图标歪了难受得多。
+    """
+    import win32ext
+
+    left, top, right, bottom = win32ext.monitor_work_area()
+    x = left + (right - left - w) // 2
+    y = top + (bottom - top - h) // 2
+    x, y = win32ext.clamp_into_view(x, y, w, h)
+    root.geometry("%dx%d+%d+%d" % (w, h, x, y))
+
+
+def gui():
+    """无参数（双击 exe）走这里：建根窗口 → 交给 ui.run → 进主循环。
+
+    tkinter / win32ext / ui 全都**延迟到这条路里才 import**，三条理由：
+      · 门禁里那几十项和计划任务里的真跑都不该需要一个 GUI 库才起得来
+        （`run_checks.py` 把 tkinter 记在 OPTIONAL_MODULES，缺了算"环境不完整"而不是红，
+        入口要是顶层 import 了 Tk，CLI 会被环境拖着一起变灰）；
+      · win32ext 顶层就是 `ctypes.windll`，非 Windows 上 import 即炸；
+      · 报错要说人话 —— 没 Tk 就告诉他用命令行，别甩一句 ModuleNotFoundError。
+    """
+    try:
+        import tkinter as tk
+    except ImportError:
+        _say("这台机器上的 Python 没带 Tk，起不了界面。\n"
+             "命令行版照样能用：docreplace <源目录> <输出目录> --rules 规则.txt\n"
+             "（完整用法：docreplace --help）", err=True)
+        return 1
+
+    import win32ext
+    import ui
+
+    win32ext.enable_dpi_awareness()      # 必须在造窗口之前，否则 200% 屏上字是糊的
+    root = tk.Tk()
+    root.withdraw()                      # 先藏起来：摆位置和贴图标都做完再露，省一跳白屏
+    try:
+        root.iconbitmap(default="")      # 清掉默认羽毛图标，下面用 window_photo 换上
+    except Exception:
+        pass
+    center(root, win32ext.px(900), win32ext.px(660))
+    root.deiconify()
+
+    def callback_error(widget, exc, val, tb):
+        """Tk 回调里抛的东西默认只往控制台打字 —— 而这条路已经把黑窗口藏了。
+
+        点一下按钮然后窗口纹丝不动、什么话都不说，是这一类工具最难复现的 bug。
+        所以把异常兜出来弹窗：宁可他看见"出错了"，也不能让他以为程序卡死了。
+        """
+        import traceback
+
+        text = "".join(traceback.format_exception_only(type(val), val)).strip()
+        _say("界面一处回调出错：%s" % text, err=True)
+        traceback.print_exception(type(val), val, tb)
+        try:
+            from tkinter import messagebox
+            messagebox.showerror("界面出错了",
+                                 "这一步没做成，程序还在，可以先空跑预览重试。\n\n%s" % text)
+        except Exception:
+            pass
+
+    root.report_callback_exception = callback_error
+    try:
+        ui.run(root)
+        root.mainloop()
+    except Exception as exc:
+        # 主循环外面炸 = 窗口已经没了，此时控制台是黑窗藏起来的唯一出口
+        try:
+            win32ext.show_console()
+        except Exception:
+            pass
+        _say("界面没起来：%s：%s" % (type(exc).__name__, exc), err=True)
+        return 1
+    return 0
+
+
 def main():
     argv = sys.argv[1:]
+    if not argv:
+        # 双击就是界面；带参数一律按命令行办 —— 脚本、计划任务、拖文件夹到图标上
+        # 都靠这一句才没被"无参数打用法"拦住。
+        return gui()
     try:
         return cli(argv)
     except (OSError, ValueError) as e:

@@ -15,11 +15,13 @@
   · 不覆写任何环境变量，解码时按 utf-8 / gb18030 依次试 —— 我们要看的是 exe **自己**
     往控制台里写了什么编码，不是我们替它调好了什么。
 """
+import ctypes
 import hashlib
 import os
 import shutil
 import subprocess
 import sys
+import time
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -74,6 +76,74 @@ def run(args, label):
     return p.returncode, text
 
 
+def find_window(title_sub):
+    """按标题子串找一个可见顶层窗，返回 (hwnd, title, pid)；找不到返回 None。
+
+    只认"标题里带工具名"这一件事：不比 PID —— onefile 的引导进程和真正跑 Tk 的子进程
+    不是一个 PID，比 PID 会把窗口判成"不是它开的"。
+    """
+    user32 = ctypes.windll.user32
+    import ctypes.wintypes as wt
+    hits = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
+    def cb(hwnd, _lparam):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        n = user32.GetWindowTextLengthW(hwnd)
+        if not n:
+            return True
+        buf = ctypes.create_unicode_buffer(n + 1)
+        user32.GetWindowTextW(hwnd, buf, n + 1)
+        if title_sub in buf.value:
+            pid = wt.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            hits.append((int(hwnd), buf.value, int(pid.value)))
+            return False
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return hits[0] if hits else None
+
+
+def gui_launch_check():
+    """无参数起界面：这一条**只有真产物能回答**。
+
+    单测绿、命令行绿都不等于 tkinter 被打进去了 —— `build.py` 的 EXCLUDES 里原本就排着
+    tkinter（那还是命令行版的写法），排着照样能过全部 36 项命令行检查，
+    坏在双击那一刻：ImportError 从（已藏掉的）控制台里冒一下就没影了。
+    """
+    subprocess.call(["taskkill", "/IM", core.APP_NAME + ".exe", "/F"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.3)
+    p = subprocess.Popen([EXE], cwd=BASE, stdin=subprocess.DEVNULL)
+    got = None
+    try:
+        for _ in range(60):                     # onefile 解压 + Tk 建窗，给到 12 秒
+            got = find_window(core.TOOL_CN)
+            if got or p.poll() is not None:
+                break
+            time.sleep(0.2)
+        check("无参数双击能起窗口（标题含「%s」）" % core.TOOL_CN, bool(got),
+              got[1] if got else "没等到窗口")
+        check("进程还活着（不是建窗时当场炸）", p.poll() is None,
+              "rc=%s" % p.poll())
+        if got:
+            check("窗口标题就是工具名本身", got[1].strip() == core.TOOL_CN, got[1])
+            user32 = ctypes.windll.user32
+            user32.PostMessageW(got[0], 0x0010, 0, 0)   # WM_CLOSE：让程序自己收尾
+            time.sleep(0.6)
+    finally:
+        subprocess.call(["taskkill", "/T", "/PID", str(p.pid), "/F"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            p.wait(timeout=10)
+        except Exception:
+            pass
+    # 收干净：自检脚本不该在穆总屏幕上留窗口（这条本身就是规矩）
+    check("收尾后没有残留窗口", find_window(core.TOOL_CN) is None)
+
+
 def group_text(path):
     """产物正文，按内核的"连续段"拼（段间插 |）。
 
@@ -108,9 +178,11 @@ def main():
         return 0
     make_samples()
 
-    print("\n=== 1) 双击：不带参数打用法、不闪退 ===")
-    rc, t = run([], "no args")
-    check("无参数打用法（rc=1）", "main.py" in t and rc == 1)
+    print("\n=== 1) 命令行通路：--help 打用法、--version 报版本 ===")
+    # 无参数不再是"打用法"了 —— 现在是起界面（smoke_ui.py 那条路）。
+    # 这里改成问 --help：CLI 的用法说明必须还能单独拿到，脚本里 --help 给人抄命令是正经用法。
+    rc, t = run(["--help"], "--help")
+    check("--help 打用法（rc=1）", "main.py" in t and rc == 1)
     rc, t = run(["--version"], "--version")
     check("--version 报 %s" % core.VERSION, core.VERSION in t and rc == 0)
 
@@ -180,6 +252,9 @@ def main():
     # 这条是抓 GBK 控制台的：写不进去的符号在 stderr 上会被转成**字面量** \u26a0\ufe0f，
     # 在黑窗口里就是一串反斜杠。屏幕输出里出现 "\u" 就说明符号选错了。
     check("屏幕输出里没有反斜杠转义字面量", "\\u" not in t)
+
+    print("\n=== 8) 双击起界面（tkinter 到底在不在产物里） ===")
+    gui_launch_check()
 
     print("\n结论：%d 项通过，%d 项失败" % (len(ok), len(bad)))
     print("exe 自己往管道里写的编码（不加任何 env 覆写）：%s"

@@ -275,6 +275,24 @@ class TestDeleteAndRulesFile(CoreCase):
         self.assertEqual(rs[0].replace, NEW)
         self.assertEqual(rs[1].replace, "乙")
 
+    def test_坏行交回调用方而不是当成删除(self):
+        """没有 TAB 也没有 => 的那行必须**原样退回**，不能悄悄变成"把这个词全抹掉"。
+
+        这是界面上"导入规则表"和命令行 --rules 共同依赖的契约：
+        用户漏写一个 => 时，按老写法等于拿正文去赌他的笔误 —— 脱敏场景里
+        最坏的一种静默失败。这里只验解析层，拦不拦由调用方决定。
+        """
+        rs, bad = core.parse_rule_text("某某银行=>某银行股份\n机密\n\n# 注释\n甲\t乙\n")
+        self.assertEqual(len(rs), 2)
+        self.assertEqual(bad, ["机密"])
+        self.assertEqual([r.find for r in rs], [TERM, "甲"])
+
+    def test_替换为空只认显式的箭头后空白(self):
+        """`机密=>` 是"抹掉"，`机密` 是"没写全" —— 两者不能混成一件事。"""
+        rs, bad = core.parse_rule_text("机密=>")
+        self.assertEqual(bad, [])
+        self.assertEqual((rs[0].find, rs[0].replace), ("机密", ""))
+
 
 class TestThirdPartyReader(CoreCase):
     """[B] 独立读者验收：python-docx 生成的真包，改完第三方还读得出内容与格式。

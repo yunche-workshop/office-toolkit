@@ -4,10 +4,15 @@
 用法（必须用装了 PyInstaller 的那个环境）：
     C:/Users/Mu/.workbuddy/binaries/python/envs/tk38/Scripts/python.exe build.py
 
-产物：dist/DocReplace.exe —— 命令行版：
-  · 双击 = 打印用法，不闪退
+产物：dist/DocReplace.exe —— 单文件绿色版：
+  · 双击 = 起界面（黑窗口由界面自己藏掉）
   · 把源文件夹和输出文件夹先后拖到 exe 上 = 按 exe 旁边的 rules.txt 批量替换
   · 带参数 = 批处理，能进脚本和计划任务
+
+**为什么是 `--console` 而不是 img2pdf 的 `--windowed`**：这一版命令行输出和退出码是正经用法
+（计划任务要读"改了 37 份、有 2 处冲突"，脚本要靠 rc=2 判断"有人得看一眼"），
+`--windowed` 会把 stdout 变成 None、把这些全丢掉。代价只是双击时起界面那条路后面跟一块黑窗口，
+而那块由 `ui.run()` 里的 `win32ext.hide_console()` 自己藏了。
 
 三条从另外三个工具继承来的规矩：
   1. **不开 UPX** —— 压过的 exe 杀软误报率明显高，宁可大两兆。内网机器上被拦一次，
@@ -21,8 +26,9 @@
 依赖带进 MIT 发行物的风险 —— 但开发期验收用的 python-docx 照样排掉，
 万一哪天被哪个 hook 顺进去就是白胖几十兆。
 
-⚠️ **图标还没有**：`assets/app.ico` 不在就打 Python 默认图标，build 会明说。
-图标是单独一格活（16px 那帧要专门画，水提醒那边 16px 重画过一次）。
+⚠️ 图标由 `src/icon.py` 现生成（纯标准库手写 PNG 包成 ICO，七帧 16–256px）。
+16px 那一帧单独画过：横线、折角在这个尺寸上会糊成一团脏像素（水提醒那边返工过一次）。
+`ensure_icon()` 是"缺了才生成"，所以手放了更好的素材进去不会被覆盖。
 """
 import os
 import subprocess
@@ -38,6 +44,7 @@ DIST = os.path.join(HERE, "dist")
 
 sys.path.insert(0, SRC)
 import core  # noqa: E402
+import icon  # noqa: E402
 
 EXE = os.path.join(DIST, core.APP_NAME + ".exe")
 
@@ -46,10 +53,13 @@ PRODUCT = "%s Word 批量替换（制作 by 允澈工坊）" % core.APP_NAME
 COPYRIGHT = "Copyright (c) 2026 %s · MIT License" % COMPANY
 
 # 只排「确实没用到、但可能被 hook 顺手拉进来」的包。标准库一个都不排。
+# ⚠️ tkinter **不能排**：界面进了 main.py 之后它就是运行时依赖，
+# 排掉的产物能双击打开命令行、但起界面时会 ImportError —— 那种坑只在用户机器上爆，
+# 打包机上一切正常。img2pdf 那边只排它的两个子模块，这里照抄。
 EXCLUDES = [
     "numpy", "PIL", "Pillow", "fitz", "pymupdf", "matplotlib", "pandas", "scipy",
-    "PyQt5", "PySide2", "PySide6", "tkinter", "IPython", "pytest", "lxml",
-    "docx", "openpyxl", "setuptools", "pip",
+    "PyQt5", "PySide2", "PySide6", "tkinter.test", "tkinter.tix", "IPython", "pytest",
+    "lxml", "docx", "openpyxl", "setuptools", "pip",
 ]
 
 
@@ -111,13 +121,11 @@ def main():
     kill_running_exe()
     for d in (ASSETS, BUILD, DIST):
         os.makedirs(d, exist_ok=True)
-    ico = os.path.join(ASSETS, "app.ico")
+    ico = icon.ensure_icon(os.path.join(ASSETS, "app.ico"))
     version_file = write_version_file(os.path.join(BUILD, "version.txt"), core.VERSION)
     print("版本元数据：v%s → %s" % (core.VERSION, version_file))
-    if os.path.isfile(ico):
-        print("图标：%s" % ico)
-    else:
-        print("⚠️ 没有 assets/app.ico，这次用 PyInstaller 默认图标（图标是单独一格活）")
+    print("图标：%s（%.1f KB，%d 帧）" % (ico, os.path.getsize(ico) / 1024.0,
+                                        len(icon.SIZES)))
 
     args = ["--name=%s" % core.APP_NAME, "--onefile", "--console", "--clean",
             "--noupx", "--noconfirm", "--version-file=%s" % version_file,
