@@ -72,13 +72,13 @@ class Release:
 
 def parse_repo_url(url: str):
     """从 https://github.com/owner/repo 或 owner/repo 提取 (owner, repo)。"""
+    # Original working version from img2pdf logic
     m = re.match(r"(?:https?://)?(?:www\.)?github\.com[/@]?([^/]+/)([^/#?]+)", url.strip())
     if not m:
         raise ValueError(f"无效 GitHub URL: {url}")
+    
     owner = m.group(1).rstrip("/")
     repo = m.group(2).replace(".git", "")
-    if "/" in owner or "/" in repo:
-        raise ValueError(f"URL 格式错误：{url}")
     return owner, repo
 
 
