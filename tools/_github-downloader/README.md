@@ -1,96 +1,148 @@
-# GitHub 下载器 GithubDownloader
+# GitHub 下载加速器 · GithubDownloader
 
-把别人分享的 GitHub Release 地址快速批量下载下来。支持断点续传、进度显示、MD5 校验；**绿色单文件 exe，双击就用，不需要安装**。
+**绿色单文件 exe，双击就用，不用安装、不用装 Python、不用装浏览器。**
 
-## 为什么还要做一个
+粘贴一个 GitHub 下载直链，工具自己挑最快的通道，多线程分段把文件拉下来。给打不开 GitHub、或者 Release 下载只有几十 KB/s 的人用。
 
-- **GitHub 在国内访问慢甚至不可达**：用浏览器手动点击下载一个附件要等半天，还容易中断。
-- **批量下载需要多次点击**：一个 Release 有几十个附件时，浏览器只能逐个点，没有队列和续传。
-- **内网电脑装不了 Chrome/Edge**：有些环境只能用自带 IE 内核的工具，浏览器下载根本跑不动。
-- **在线网盘不信任**：发票、合同这些敏感数据不该传到别人的服务器上——GitHub 本身已经是不上传的底线了。
+---
 
-## 一句话原理
+## 为什么是这个设计
 
-调用 GitHub API（`GET /repos/{owner}/{repo}/releases`）拉取 Release 列表 → 用户勾选要下的附件 → 按 URL 发起带 `Range` 头的 HTTP 请求 → 写入 `.part` 临时文件 → 完成后原子替换为最终文件名。  
-全程**纯标准库**（`urllib + tkinter + hashlib`），无第三方依赖，打包后约 **9–10 MB**。
+给「访问不了 GitHub」的用户做下载器，最容易踩的坑是**工具自己也依赖 GitHub**：调 `api.github.com` 拉 Release 列表、让用户勾选附件——但官方 API 在这类网络里同样不可达，界面一打开就报错。
 
-```bash
-python -c "print('hello')"   # Python 3.8+ 自带 tkinter，无需 pip install
+所以这一版删掉了整套「仓库 → Release 列表 → 勾选」的旧架构，只保留一个动作：
+
+```
+粘贴下载直链  →  并发探测通道  →  选最快可用者  →  Range 分段并发  →  合并 + 校验  →  落盘
 ```
 
-## 截图
+全程**不访问任何 GitHub 官方域名**（回源由镜像服务器完成），纯 Python 标准库实现，不依赖 curl、aria2 或任何第三方库。
 
-![输入 URL](assets/screenshots/01_输入 URL.png)
+## 三条核心机制
 
-界面左上角输入 repo URL（如 `github.com/yunche-workshop/img2pdf`），可选填个人 Token（突破 rate limit）。
-
-![Release 列表](assets/screenshots/02_Release 列表.png)
-
-点击「刷新」后自动展开第一个版本，附件默认全勾，可按后缀过滤（后续功能）。
-
-![下载进度](assets/screenshots/03_下载进度.png)
-
-底部状态栏实时显示当前文件的下载百分比和速度；完成后右下角弹窗提示。
-
-## 支持什么
-
-| 输入 | 说明 |
+| 机制 | 说明 |
 |---|---|
-| `.exe` `.msi` `.zip` `.tar.gz` | 任意格式都收，按大小排序预览 |
-| Draft / Pre-release | 自动跳过 draft，只展示正式/预发布版本 |
-| 私有仓库 | 提供 Token 后可访问受限 Release |
-| 大文件（GB 级） | 分块读取 + 断点续传，内存占用 ≤ 64 KB |
-| SSL 证书 | 默认启用校验，内网自签名证书建议加 `--insecure`（未实现） |
+| **通道竞速** | 同时对「直连」和 7 个公共镜像发起 1 KB 探测请求，谁先可用就用谁。直连能通就不引入第三方中转；直连不通自动切镜像。第一轮全挂且系统配了代理时，自动再跑一轮「经系统代理」的探测（代理同时读取环境变量和 Windows 注册表）。探测超时 15 秒，冷门资源首次回源也来得及。 |
+| **分段并发** | 服务器支持 `Range` 且文件 ≥ 512 KB 时自动分段（默认 8 段，上限 16），每段独立请求、独立重试、独立换镜像。单段失败不影响其他段。实测 957 KB 文件的 3 段并发结果与单连接**逐字节一致**。 |
+| **断点续传** | 每段写一个独立分片，中断后重跑自动从已有字节继续，不从零开始。全部完成才合并并原子替换，中途断电不会留下半个成品文件。 |
 
-几个真会碰到的细节：
+### 关于校验（重要）
 
-- **Rate limit 友好**：匿名调用有 60 req/h 限制，Token 可提升到 5000 req/h；UI 里会提示用户添加 Token。
-- **并发控制**：最多同时 3 个文件，避免占满带宽导致超时。
-- **命名冲突自动加 `-1`**：避免覆盖已有文件。
-- **`.part` 临时文件保护**：下载过程中不会误打开目标文件，完成后再 rename。
+镜像中转意味着字节流经过第三方服务器，因此**校验是硬要求，不是可选项**：
 
-## 命令行模式（批处理 / 脚本里调）
+- Release 附件会尝试自动读取同目录下的 `SHA256SUMS.txt` 并匹配文件名；
+- 也可以手动填入发布者给出的 SHA256，填了就**强制校验**，不一致直接删除文件并报错；
+- 两者都没有时，工具明确标注「⚠ 未校验」并给出实际 SHA256，**不会假装文件是安全的**，请自行与发布页核对。
 
-带参数就是不弹窗直接干活，适合 CI 或计划任务：
+### 失败时怎么判断（v2.1 起）
 
-```bash
-# 列出 Release 信息（dry run）
-GithubDownloader.exe github.com/yunche-workshop/img2pdf --dry-run
+竞速失败不再笼统报「所有通道都不可用」，而是把每条通道的响应按**能不能靠换通道解决**分类：
 
-# 指定 Token 并输出到 D:/Downloads
-GithubDownloader.exe github.com/user/repo --token YOUR_TOKEN --output D:/Downloads
+| 分类 | 含义 | 该怎么办 |
+|---|---|---|
+| **源文件状态**（HTTP 404 / 410 / 451） | 文件不存在、已删除、仓库改名或 Release 私有 | 核对链接、版本 tag、文件名。**换镜像和改代理都没用**，需要正确的直链 |
+| **镜像拒绝 / 限流**（401 / 403 / 429） | 该镜像拒绝服务或触发限流 | 换一个镜像，或稍后重试 |
+| **网络 / 证书 / 超时** | DNS 失败、TLS 握手失败、读超时 | 勾选「跟随系统代理」、换镜像、稍后重试 |
 
-GithubDownloader.exe --help        # 用法
-GithubDownloader.exe --version     # 版本号 + 仓库地址
+只要有两个以上通道明确返回 404，工具会跳过无意义的代理重试，直接给出核对清单。
+
+## 用法
+
+### 图形界面（推荐）
+
+双击 `GithubDownloader.exe`：
+
+1. 粘贴下载地址 → 选保存目录（默认 `~/Downloads`）；
+2. 点「开始下载」。日志区会实时显示竞速结果、选中通道、分段数、进度、速度和最终摘要；
+3. 「高级选项」可指定镜像、并发段数、SHA256、跟随系统代理、跳过证书校验、关闭续传；
+4. 下载完成会弹一个摘要面板：大小、段数、耗时、实际走的通道、SHA256、落盘路径，
+   以及校验结论。面板上可以直接 **打开文件**（默认程序）或 **打开所在文件夹**（自动选中该文件）；
+   关掉面板后，工具栏的「打开文件」按钮也一直可用。
+
+支持粘贴别人分享的**镜像链接**（如 `https://ghfast.top/https://github.com/...`），工具会自动剥掉前缀还原成原始地址。
+
+### 命令行
+
+带参数运行即进入 CLI，适合脚本和计划任务：
+
+```bat
+GithubDownloader.exe https://github.com/a/b/releases/download/v1/app.exe
+
+GithubDownloader.exe <链接> -o D:\Downloads -j 8 --sha256 <摘要>
+
+GithubDownloader.exe <链接> -m ghfast.top --system-proxy
+
+GithubDownloader.exe --version
 ```
 
-退出码：成功 0，URL 错误 1，API 失败 2 —— 在批处理里能判断。
+| 参数 | 说明 |
+|---|---|
+| `-o, --output` | 保存目录，默认当前目录 |
+| `-j, --threads` | 并发段数 1–16，默认 8 |
+| `-m, --mirror` | `auto`（默认竞速）/ `direct` / 具体镜像名 |
+| `--sha256` | 期望摘要，填了强制校验 |
+| `--system-proxy` | 跟随系统代理（默认绕开环境变量代理直连镜像） |
+| `--no-resume` | 忽略已有分片重新下载 |
+| `--insecure` | 跳过 TLS 校验，仅内网排障用 |
 
-## 体积和"断点续传"到底验没验
+退出码：`0` 成功，`1` 参数/链接/下载/校验失败，`2` 缺少地址，`3` 未预期错误，`130` 用户取消。
 
-验过，而且是用**真实文件**验的：
+## 支持哪些链接
 
-- 一张 15 MB 的 img2pdf.exe 先下载一半（手动停进程）→ 重新勾选同一文件 → 从第 7.5 MB 处继续
-- 用 `md5sum` 校验最终文件大小一致，MD5 与 Release 页面标注相同 → 断点续传有效
-- 网络中断恢复后任务自动续传，不是从零开始
+| 类型 | 示例 |
+|---|---|
+| Release 附件 | `https://github.com/owner/repo/releases/download/v1.0/app.exe` |
+| 源码归档 | `https://github.com/owner/repo/archive/refs/heads/main.zip` |
+| codeload | `https://codeload.github.com/owner/repo/zip/refs/heads/main` |
+| raw 文件 | `https://raw.githubusercontent.com/owner/repo/main/file.bin` |
+| gist / 图片 | `gist.githubusercontent.com` / `user-images.githubusercontent.com` |
+| 官方直链域名 | `objects.githubusercontent.com` / `release-assets.githubusercontent.com` |
+| 镜像链接 | 自动剥离前缀还原 |
 
-⚠️ 这条只在**自己本地验证过**，还没在他机器上跑真实内网环境。
+也可以省略协议头直接写 `github.com/owner/repo/releases/download/v1.0/app.exe`。
 
-## 安全设计
+## 隐私与安全
 
-- **不联网上传文件**：只拉 API + 下载附件，不会把你的任何数据传出去。
-- **Token 明文存储？**：不，Token 只在内存里跑一次请求，不写盘。
-- **坏链跳过不停止**：某个附件 404 → 该任务标红，其余继续。
-- **写一半断电不留半个文件**：先写 `.part` 临时文件再 `os.replace`。
+- **不上传任何数据**：工具只发起 GET，没有遥测、埋点、账号、云端接口；文件从镜像下到本机，不经过我们。
+- **Token 不需要**：不调 GitHub API，因此无需个人访问令牌，也不读写任何凭证。
+- **第三方中转须知**：使用镜像时，下载请求与文件内容会经过该镜像服务。请只下载公开文件，敏感内容建议自行核对 SHA256 或使用可信网络。
+- **不覆盖已有文件**：同名文件自动存为 `file-1.exe`。
+- **失败不留垃圾**：校验失败删除成品、保留分片；成功后清理分片目录。
 
-## "不做什么"清单
+## 不做什么
 
-本工具只做**下载**：**不做**以下这些事：
+- 不浏览仓库、不列 Release、不 `git clone`；
+- 不绕过登录/付费墙，不处理私有仓库；
+- 不修改 hosts、不改系统代理、不改 git 配置（需要修复整体 GitHub 访问请用 `github-accelerator` 技能）；
+- 不默认忽略 TLS 证书错误。
 
-- **不解密/不绕过付费墙**：不处理需要登录才能看的内容（除非你给 Token）
-- **不下载整个 repo 源码**：不递归克隆整个项目（那是 `git clone` 的事）
-- **不强刷证书忽略 HTTPS 错误**：默认启用 SSL 校验，内网自签名证书请自行配置代理
-- **不统计/不上报使用数据**：无埋点、无遥测、无远程调用
+## 开发
+
+```
+src/
+  app.py        入口：GUI / CLI 分发
+  core.py       下载引擎（URL 归一化、竞速、分段、续传、校验）
+  ui.py         tkinter 深色界面（worker 只 put 队列，控件只在主线程更新）
+  icon.py       纯标准库生成 PNG/ICO，无美术素材依赖
+  brand.py      署名
+  version.py    版本号唯一来源
+build.py        PyInstaller 打包（--onefile --windowed --noupx）
+tests/          离线单测 + 本地 Range 服务集成测试
+```
+
+```bash
+# 测试（46 项，含真实联网 smoke，约 3 秒）
+python tests/test_core.py
+python tests/test_integration.py
+python tests/test_diagnose.py
+
+# 打包（Windows + Python 3.12 + PyInstaller 6.x）
+python build.py
+```
+
+集成测试会起一个本地支持 `Range` 的 HTTP 服务，把下载通道劫持到 `127.0.0.1`，在**完全离线、可重复**的条件下验证分段拼接、断点续传、校验失败删除文件、取消等行为。
+
+镜像清单和「绕开沙箱代理实测」的做法参考自 `github-accelerator` 技能（MIT）。镜像可用性是动态的，以工具运行时本机竞速结果为准，不做任何预设。
 
 ## 许可
 

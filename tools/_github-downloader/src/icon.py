@@ -3,11 +3,10 @@
 icon.py —— 纯标准库生成图标（打包用 .ico + 窗口用 PNG）
 
 不依赖任何美术素材：手写 PNG 编码，再按需包进 ICO 容器。
-图形是「一页纸，纸上一行字被涂成新颜色」——一眼能看出是"改文档里的字"，
-而不是第三个"又一个 PDF 工具"。
+图形是「蓝色圆角底 + 白色向下箭头 + 托盘线」——一眼能看出是"下载"。
 
-小尺寸只留能认的东西：16px 那档只剩"纸 + 一条高亮杠"，
-横线、折角在这个尺寸上会糊成一团脏像素（喝水提醒的 16px 图标就是这么返工的）。
+小尺寸只留能认的东西：16px 那档只剩"粗竖杆 + 粗三角"，
+托盘横线在这个尺寸上会糊成一团脏像素（喝水提醒的 16px 图标就是这么返工的）。
 
 两处用途：
   build.py  调 ensure_icon() 生成 assets/app.ico 当 exe 图标
@@ -75,30 +74,20 @@ def _triangle(rows, ax, ay, bx, by, cx, cy, color):
 
 def _render(s):
     """
-    画一帧：纸 + 一行被涂成主色的"改过的字" + 几行没动的灰字。
+    画一帧：蓝色圆角底 + 白色向下箭头 + 底部托盘线（下载语义）。
 
-    分档是按"这个尺寸上还看得清几根线"定的，不是按好看：
-      · 48px 起放得下折角 + 一蓝三灰；
-      · 24–47px 只留折角 + 一蓝两灰，灰线加粗到两像素才不消失；
-      · 16px 只留"纸 + 一条蓝杠"，再细就是一团脏像素。
+    分档只按「这个尺寸还认不认得出是个箭头」定：
+      · 24px 起放得下托盘横线；
+      · 16px 只留粗竖杆 + 粗三角，再细就糊成一团脏像素。
     """
     rows = _round_rect(s, radius=0.20 if s >= 32 else 0.16)
-    _fill(rows, 0.22, 0.14, 0.78, 0.88, PAGE)           # 纸
-    if s >= 24:
-        # 右上角折角：把纸那块的角挖掉再补一块浅色三角
-        _fill(rows, 0.62, 0.14, 0.78, 0.22, BG)
-        _triangle(rows, 0.62, 0.14, 0.78, 0.14, 0.62, 0.30, FOLD)
-    if s >= 48:
-        _fill(rows, 0.30, 0.30, 0.70, 0.38, INK)        # 被替换掉的那行
-        _fill(rows, 0.30, 0.47, 0.70, 0.51, GREY)
-        _fill(rows, 0.30, 0.58, 0.70, 0.62, GREY)
-        _fill(rows, 0.30, 0.69, 0.58, 0.73, GREY)
-    elif s >= 24:
-        _fill(rows, 0.30, 0.32, 0.70, 0.42, INK)
-        _fill(rows, 0.30, 0.54, 0.70, 0.60, GREY)
-        _fill(rows, 0.30, 0.68, 0.58, 0.74, GREY)
-    else:
-        _fill(rows, 0.30, 0.40, 0.70, 0.54, INK)        # 16px：一条杠就够认了
+    if s < 24:
+        _fill(rows, 0.40, 0.18, 0.60, 0.52, PAGE)          # 粗竖杆
+        _triangle(rows, 0.22, 0.46, 0.78, 0.46, 0.50, 0.84, PAGE)
+        return rows
+    _fill(rows, 0.44, 0.22, 0.56, 0.54, PAGE)              # 竖杆
+    _triangle(rows, 0.28, 0.50, 0.72, 0.50, 0.50, 0.76, PAGE)  # 箭头
+    _fill(rows, 0.26, 0.80, 0.74, 0.87, PAGE)              # 托盘
     return rows
 
 
@@ -152,6 +141,15 @@ def ensure_icon(path):
     if os.path.exists(path) and os.path.getsize(path) > 0:
         return path
     return make_ico(path)
+
+
+def make_png(path, size=128):
+    """写一个 PNG 出来。Rio 的应用图标要 pathlib.Path，Tk 那条路用不上文件。"""
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as fh:
+        fh.write(png_bytes(_render(size)))
+    os.replace(tmp, path)
+    return path
 
 
 def window_photo(size=32):

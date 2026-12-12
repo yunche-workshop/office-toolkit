@@ -29,3 +29,8 @@ Thumbs.db
 *.part
 *~
 *.tmp
+
+# 旧版实现归档（可回退，不参与打包）
+_legacy/
+*.log
+_verify/
