@@ -43,7 +43,7 @@ EXCLUDES = [
     "pydoc_data",
 ]
 
-HIDDEN = ["ui", "icon", "brand", "core", "version"]
+HIDDEN = ["ui", "icon", "brand", "core", "version", "settings", "dnd"]
 
 
 def version_tuple(text):

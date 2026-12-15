@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import queue
+import re
 import subprocess
 import threading
 import time
@@ -26,7 +27,9 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import core
+import dnd
 import icon
+import settings
 from brand import BYLINE
 from version import VERSION, PRODUCT
 
@@ -48,6 +51,34 @@ THREAD_CHOICES = ["1", "2", "4", "8", "12", "16"]
 
 # 由 _init_dpi() 在 Tk() 之前赋值；普通 100% 缩放时保持 1.0
 SCALE = 1.0
+
+
+# 剪贴板/拖拽文本里挑 URL：把常见的中英文引号、括号、顿号都当边界，
+# 直接正则在整段文字里扫，比先切词再判断更稳（中文标点种类太多，切不干净）
+_URL_RE = re.compile(
+    r"https?://[^\s<>\"'“”‘’（）()【】\[\]「」『』《》，,；;、]+",
+    re.I)
+
+
+def _pick_github_url(text: str) -> str | None:
+    """
+    从一段文本里挑出第一个 GitHub 下载链接。
+
+    剪贴板/拖拽进来的东西往往不是干净的 URL——可能带着说明文字、引号、书名号，
+    也可能一行里拼了好几个地址。正则扫出所有 URL 后逐个判断域名。
+    镜像前缀（ghfast.top/https://github.com/...）经 normalize_url 归一化后同样能认出来。
+    """
+    if not text:
+        return None
+    for match in _URL_RE.finditer(text):
+        token = match.group(0).rstrip("。.")
+        try:
+            norm = core.normalize_url(token).lower()
+        except Exception:
+            norm = token.lower()
+        if "github.com" in norm or "githubusercontent.com" in norm:
+            return token
+    return None
 
 
 def _init_dpi():
@@ -263,9 +294,15 @@ class App:
         self.channel = ""
         self._check_imgs: list = []          # PhotoImage 必须留引用，否则被 GC 掉变空白
 
+        self.cfg = settings.load()
+        self._clip_last = ""                 # 上一次剪贴板内容，只在变化时处理
+        self._drop = None                    # dnd.DropTarget 引用
+
         self._setup_style()
         self._build()
         self.root.after(80, self._poll)
+        self.root.after(300, self._install_drop)
+        self.root.after(900, self._watch_clipboard)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # ------------------------------------------------------------ 外观
@@ -342,6 +379,10 @@ class App:
         st.configure("Head.TCheckbutton", background=BG, foreground=DIM,
                      focuscolor=BG, font=F(13, "bold"), padding=P(2, 2))
         st.map("Head.TCheckbutton", background=[("active", BG)])
+        st.configure("Hint.TCheckbutton", background=BG, foreground=DIM,
+                     focuscolor=BG, font=F(12), padding=P(2, 0))
+        st.map("Hint.TCheckbutton", background=[("active", BG)],
+               foreground=[("active", FG)])
 
         st.configure("TProgressbar", background=ACCENT, troughcolor="#2f2f3a",
                      bordercolor=BORDER, lightcolor=ACCENT, darkcolor=ACCENT,
@@ -393,14 +434,20 @@ class App:
         ttk.Button(form, text="粘贴", command=self.on_paste, width=9).grid(
             row=1, column=3, padx=P(9, 0))
 
+        # 输入方式：剪贴板监听（拖拽不用开关，拖进来就生效）
+        self.var_clip = tk.BooleanVar(value=bool(self.cfg.get("clipboard_watch", True)))
+        ttk.Checkbutton(form, text="复制 GitHub 链接后自动填入（也可以直接把链接拖进窗口）",
+                        variable=self.var_clip, command=self._toggle_clip,
+                        style="Hint.TCheckbutton").grid(
+                            row=2, column=0, columnspan=4, sticky="w", pady=P(8, 0))
+
         ttk.Label(form, text="保存到", font=F(13, "bold")).grid(
-            row=2, column=0, sticky="w", pady=P(17, 7))
-        self.var_dir = tk.StringVar(
-            value=os.path.join(os.path.expanduser("~"), "Downloads"))
+            row=3, column=0, sticky="w", pady=P(13, 7))
+        self.var_dir = tk.StringVar(value=self._initial_dir())
         ttk.Entry(form, textvariable=self.var_dir, font=M(12)).grid(
-            row=3, column=0, columnspan=3, sticky="ew", ipady=I(4))
+            row=4, column=0, columnspan=3, sticky="ew", ipady=I(4))
         ttk.Button(form, text="浏览…", command=self.on_browse, width=9).grid(
-            row=3, column=3, padx=P(9, 0))
+            row=4, column=3, padx=P(9, 0))
 
         # ── 高级选项（默认收起，保持小白友好）─────────────────
         self.var_adv = tk.BooleanVar(value=False)
@@ -525,6 +572,74 @@ class App:
 
     # ------------------------------------------------------------ 主线程动作
 
+    # ------------------------------------------------------------ 输入来源
+
+    def _initial_dir(self) -> str:
+        """启动时的保存目录：上次用过的优先，目录不在了才回落到系统下载夹。"""
+        last = (self.cfg.get("last_dir") or "").strip()
+        if last and os.path.isdir(last):
+            return last
+        return settings.default_dir()
+
+    def _toggle_clip(self):
+        on = bool(self.var_clip.get())
+        settings.save(clipboard_watch=on)
+        if on:
+            self._log("已开启剪贴板监听：复制 GitHub 链接后会自动填入。", "dim")
+            self._clip_last = ""          # 重新开时把当前剪贴板也认一遍
+        else:
+            self._log("已关闭剪贴板监听。", "dim")
+
+    def _watch_clipboard(self):
+        """每 0.9 秒看一次剪贴板，只在内容变化且确实像 GitHub 链接时才动手。
+
+        比 AddClipboardFormatListener 那套简单得多，也不需要子类化；
+        代价是空转一次 clipboard_get，实测开销可忽略。
+        """
+        try:
+            if self.var_clip.get():
+                text = ""
+                try:
+                    text = self.root.clipboard_get()
+                except tk.TclError:
+                    pass                  # 剪贴板被别的程序占着，下一轮再看
+                if text and text != self._clip_last:
+                    self._clip_last = text
+                    url = _pick_github_url(text)
+                    if url:
+                        self._accept_external(url, "剪贴板")
+        except Exception:
+            pass
+        finally:
+            self.root.after(900, self._watch_clipboard)
+
+    def _install_drop(self):
+        try:
+            self._drop = dnd.DropTarget(self.root, self._on_drop)
+            if not self._drop.install():
+                self._drop = None
+        except Exception:
+            self._drop = None
+
+    def _on_drop(self, items):
+        url = _pick_github_url(items[0]) if items else None
+        if not url:
+            self._log("拖进来的内容里没找到 GitHub 链接。", "warn")
+            return
+        self._accept_external(url, "拖拽")
+
+    def _accept_external(self, url, source):
+        """剪贴板/拖拽来的链接：只填进输入框，绝不自动开始下载。"""
+        if self.running:
+            self._log("%s收到链接，但正在下载，先忽略：%s" % (source, url[:80]), "warn")
+            return
+        if self.var_url.get().strip() == url:
+            return
+        self.var_url.set(url)
+        self._log("✓ %s填入：%s" % (source, url[:100]), "accent")
+        self.lbl_state.configure(text="%s已填入，按「开始下载」或回车" % source,
+                                 foreground=ACCENT)
+
     def on_paste(self):
         try:
             text = self.root.clipboard_get().strip()
@@ -537,7 +652,10 @@ class App:
         d = filedialog.askdirectory(initialdir=self.var_dir.get() or None,
                                     title="选择保存目录")
         if d:
-            self.var_dir.set(os.path.normpath(d))
+            folder = os.path.normpath(d)
+            self.var_dir.set(folder)
+            self.cfg["last_dir"] = folder
+            settings.save(last_dir=folder)
 
     def _resolve_target(self) -> str | None:
         """当前可操作的文件：优先上次下载的，其次目录里刚改动的那个。"""
@@ -590,6 +708,11 @@ class App:
         if self.running and not messagebox.askyesno(
                 "仍在下载", "下载还没结束，确定要退出吗？\n已下载的分片会保留，下次可续传。"):
             return
+        # 关窗口时把当前目录与开关状态落盘，下次启动原样恢复
+        settings.save(last_dir=self.var_dir.get().strip(),
+                      clipboard_watch=bool(self.var_clip.get()))
+        if self._drop:
+            self._drop.uninstall()
         self.cancel.set()
         self.root.destroy()
 
@@ -616,6 +739,12 @@ class App:
         except OSError as exc:
             messagebox.showerror("目录不可用", str(exc))
             return
+        # 手动敲进输入框的目录也要记住，不然下次又得重敲一遍
+        folder = os.path.normpath(folder)
+        if folder != self.var_dir.get().strip():
+            self.var_dir.set(folder)
+        self.cfg["last_dir"] = folder
+        settings.save(last_dir=folder)
 
         # 映射高级选项
         choice = self.var_mirror.get()

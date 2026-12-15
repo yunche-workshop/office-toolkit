@@ -52,10 +52,11 @@
 
 双击 `GithubDownloader.exe`：
 
-1. 粘贴下载地址 → 选保存目录（默认 `~/Downloads`）；
-2. 点「开始下载」。日志区会实时显示竞速结果、选中通道、分段数、进度、速度和最终摘要；
-3. 「高级选项」可指定镜像、并发段数、SHA256、跟随系统代理、跳过证书校验、关闭续传；
-4. 下载完成会弹一个摘要面板：大小、段数、耗时、实际走的通道、SHA256、落盘路径，
+1. 填下载地址，三种方式任选：点「粘贴」/ **复制 GitHub 链接后自动填入** / **把网页上的链接直接拖进窗口**；
+2. 选保存目录（默认系统「下载」文件夹，**记住上次的选择**，下次启动直接用）；
+3. 点「开始下载」。日志区会实时显示竞速结果、选中通道、分段数、进度、速度和最终摘要；
+4. 「高级选项」可指定镜像、并发段数、SHA256、跟随系统代理、跳过证书校验、关闭续传；
+5. 下载完成会弹一个摘要面板：大小、段数、耗时、实际走的通道、SHA256、落盘路径，
    以及校验结论。面板上可以直接 **打开文件**（默认程序）或 **打开所在文件夹**（自动选中该文件）；
    关掉面板后，工具栏的「打开文件」按钮也一直可用。
 
@@ -123,6 +124,8 @@ src/
   app.py        入口：GUI / CLI 分发
   core.py       下载引擎（URL 归一化、竞速、分段、续传、校验）
   ui.py         tkinter 深色界面（worker 只 put 队列，控件只在主线程更新）
+  dnd.py        拖放支持（ctypes 子类化窗口过程处理 WM_DROPFILES）
+  settings.py   配置记忆（保存目录、开关状态，落在 %APPDATA%）
   icon.py       纯标准库生成 PNG/ICO，无美术素材依赖
   brand.py      署名
   version.py    版本号唯一来源
@@ -131,10 +134,11 @@ tests/          离线单测 + 本地 Range 服务集成测试
 ```
 
 ```bash
-# 测试（46 项，含真实联网 smoke，约 3 秒）
+# 测试（68 项，含真实联网 smoke，约 20 秒）
 python tests/test_core.py
 python tests/test_integration.py
 python tests/test_diagnose.py
+python tests/test_input.py
 
 # 打包（Windows + Python 3.12 + PyInstaller 6.x）
 python build.py
